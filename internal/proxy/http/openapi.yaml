@@ -1,0 +1,473 @@
+# OpenAPI spec for the git-proxy-go management API. Hand-maintained and served
+# at /api/openapi.yaml; the Swagger UI at /swagger renders it. Keep in sync with
+# the route groups in auth_routes.go / api_routes.go.
+openapi: 3.0.3
+info:
+  title: git-proxy management API
+  description: >
+    The management/console API of git-proxy-go: authentication, the push review
+    queue, repositories, users, and config. It is not the git transport — it is
+    the API the web console uses to review held pushes and administer the proxy.
+
+
+    Auth is a session cookie established by `POST /api/auth/login`. Mutating
+    requests (POST/PATCH/DELETE) must additionally echo the readable `csrf`
+    cookie (minted on any GET) in the `X-CSRF-TOKEN` header when CSRF protection
+    is enabled.
+  version: 1.0.0
+  license:
+    name: Apache 2.0
+    url: http://www.apache.org/licenses/LICENSE-2.0.html
+
+servers:
+  - url: /
+    description: Same origin as the management server
+
+tags:
+  - name: Health
+  - name: Auth
+  - name: Pushes
+  - name: Repos
+  - name: Users
+  - name: Config
+
+paths:
+  /api/v1/healthcheck:
+    get:
+      tags: [Health]
+      summary: Liveness check
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+
+  /api:
+    get:
+      tags: [Health]
+      summary: API index (map of sub-resources)
+      responses:
+        '200':
+          description: Resource map
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: string }
+
+  /api/auth/config:
+    get:
+      tags: [Auth]
+      summary: Enabled login methods
+      security: []
+      responses:
+        '200':
+          description: Which auth methods the UI should offer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  usernamePasswordMethod: { type: boolean }
+                  otherMethods:
+                    type: array
+                    items: { type: object }
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in with username/password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200': { description: Logged in; sets the session cookie }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Log out (clears the session)
+      responses:
+        '200': { description: Logged out }
+
+  /api/auth/profile:
+    get:
+      tags: [Auth]
+      summary: The current user
+      responses:
+        '200':
+          description: The authenticated user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/auth/openidconnect:
+    get:
+      tags: [Auth]
+      summary: Begin the OIDC login redirect
+      security: []
+      responses:
+        '302': { description: Redirect to the OIDC provider }
+
+  /api/v1/push:
+    get:
+      tags: [Pushes]
+      summary: List pushes (newest first)
+      parameters:
+        - { name: blocked, in: query, schema: { type: boolean } }
+        - { name: authorised, in: query, schema: { type: boolean } }
+        - { name: rejected, in: query, schema: { type: boolean } }
+        - { name: canceled, in: query, schema: { type: boolean } }
+        - { name: error, in: query, schema: { type: boolean } }
+        - { name: allowPush, in: query, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Matching pushes
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Push' }
+
+  /api/v1/push/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Pushes]
+      summary: Get a push by id
+      responses:
+        '200':
+          description: The push
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Push' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/push/{id}/authorise:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Pushes]
+      summary: Approve a held push (with attestation answers)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                params:
+                  type: object
+                  properties:
+                    attestation:
+                      type: array
+                      items: { $ref: '#/components/schemas/AttestationAnswer' }
+      responses:
+        '200':
+          description: Authorised
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '400': { description: Attestation incomplete }
+        '403': { description: Cannot approve your own changes / not authorised }
+
+  /api/v1/push/{id}/reject:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Pushes]
+      summary: Reject a held push
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: Rejected
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+        '403': { description: Not authorised / cannot reject own changes }
+
+  /api/v1/push/{id}/cancel:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Pushes]
+      summary: Cancel a held push
+      responses:
+        '200':
+          description: Canceled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+
+  /api/v1/repo:
+    get:
+      tags: [Repos]
+      summary: List repositories
+      responses:
+        '200':
+          description: Repositories
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Repo' }
+    post:
+      tags: [Repos]
+      summary: Create a repository (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, name, url]
+              properties:
+                project: { type: string }
+                name: { type: string }
+                url: { type: string }
+      responses:
+        '200': { description: Created }
+        '409': { description: A repo with that URL already exists }
+
+  /api/v1/repo/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Repos]
+      summary: Get a repository by id
+      responses:
+        '200':
+          description: The repository
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Repo' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/repo/{id}/user/authorise:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [Repos]
+      summary: Add a user to the repo's authorise list
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string }
+      responses:
+        '200': { description: Added }
+
+  /api/v1/repo/{id}/user/authorise/{username}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: username, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Repos]
+      summary: Remove a user from the repo's authorise list
+      responses:
+        '200': { description: Removed }
+
+  /api/v1/repo/{id}/user/push/{username}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: username, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Repos]
+      summary: Remove a user from the repo's push list
+      responses:
+        '200': { description: Removed }
+
+  /api/v1/repo/{id}/delete:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Repos]
+      summary: Delete a repository (admin)
+      responses:
+        '200': { description: Deleted }
+
+  /api/v1/user:
+    get:
+      tags: [Users]
+      summary: List users (admin)
+      responses:
+        '200':
+          description: Users (passwords stripped)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/User' }
+
+  /api/v1/user/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Users]
+      summary: Get a user
+      responses:
+        '200':
+          description: The user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+
+  /api/v1/config/attestation:
+    get:
+      tags: [Config]
+      summary: Attestation questions shown on approval
+      responses:
+        '200':
+          description: Attestation config
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  questions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        label: { type: string }
+
+  /api/v1/config/urlShortener:
+    get:
+      tags: [Config]
+      summary: Configured URL shortener
+      responses:
+        '200': { description: Value }
+
+  /api/v1/config/contactEmail:
+    get:
+      tags: [Config]
+      summary: Configured contact email
+      responses:
+        '200': { description: Value }
+
+  /api/v1/config/uiRouteAuth:
+    get:
+      tags: [Config]
+      summary: UI route auth configuration
+      responses:
+        '200': { description: Value }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: session
+
+  responses:
+    Unauthorized:
+      description: Not logged in
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Message' }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Message' }
+
+  schemas:
+    Message:
+      type: object
+      properties:
+        message: { type: string }
+
+    User:
+      type: object
+      properties:
+        username: { type: string }
+        displayName: { type: string, nullable: true }
+        email: { type: string }
+        gitAccount: { type: string, description: GitHub username }
+        admin: { type: boolean }
+        title: { type: string, nullable: true }
+
+    Repo:
+      type: object
+      properties:
+        id: { type: string }
+        project: { type: string, description: Organization }
+        name: { type: string }
+        url: { type: string }
+        users: { $ref: '#/components/schemas/RepoUsers' }
+
+    RepoUsers:
+      type: object
+      properties:
+        canPush: { type: array, items: { type: string } }
+        canAuthorise: { type: array, items: { type: string } }
+
+    Step:
+      type: object
+      description: One chain processor's result.
+      properties:
+        stepName: { type: string }
+        error: { type: boolean }
+        blocked: { type: boolean }
+        blockedMessage: { type: string, nullable: true }
+        errorMessage: { type: string, nullable: true }
+        logs: { type: array, items: { type: string } }
+
+    AttestationAnswer:
+      type: object
+      properties:
+        label: { type: string }
+        checked: { type: boolean }
+
+    Push:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [push, pull] }
+        timestamp: { type: integer, format: int64 }
+        project: { type: string }
+        repoName: { type: string }
+        repo: { type: string }
+        url: { type: string }
+        branch: { type: string }
+        commitFrom: { type: string }
+        commitTo: { type: string }
+        error: { type: boolean }
+        blocked: { type: boolean }
+        allowPush: { type: boolean }
+        authorised: { type: boolean }
+        canceled: { type: boolean }
+        rejected: { type: boolean }
+        autoApproved: { type: boolean }
+        autoRejected: { type: boolean }
+        user: { type: string }
+        steps:
+          type: array
+          items: { $ref: '#/components/schemas/Step' }
+
+security:
+  - cookieAuth: []

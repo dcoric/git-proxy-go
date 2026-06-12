@@ -101,6 +101,9 @@ func NewRouter(opts Options) http.Handler {
 	// P1-4: liveness, matching the Node contract (GET → {"message":"ok"}).
 	r.Get("/api/v1/healthcheck", healthcheck)
 
+	// API docs: the OpenAPI spec + Swagger UI (public, read-only).
+	mountSwagger(r)
+
 	// P3: management auth routes, mounted once the store/session/registry are wired.
 	if opts.authReady() {
 		(&authHandler{

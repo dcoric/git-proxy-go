@@ -121,6 +121,10 @@ The live SSH interop matrix is a staging gate
   `sqlite:`). The `pushes` table doubles as the audit trail (a JSON payload +
   promoted scalar columns for filtering). Legacy NeDB/Mongo data is imported once
   by `cmd/migrate-data`.
+- **API docs**: the management server serves a hand-maintained OpenAPI 3 spec at
+  `GET /api/openapi.yaml` (embedded `internal/proxy/http/openapi.yaml`) and a
+  **Swagger UI** at `GET /swagger` (swagger-ui-dist from CDN, rendering that
+  spec). Both are public and read-only.
 
 ## Config (`internal/config`)
 
